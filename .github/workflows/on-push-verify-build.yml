@@ -5,6 +5,9 @@ on:
     branches:
       - master
   pull_request:
+  schedule:
+  # 04:00 on the 1st and 15th. Using this to keep the sonar token alive.
+  - cron: "0 4 1,15 * *" 
 
 permissions:
   contents: read
@@ -43,4 +46,5 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           # SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+
 
