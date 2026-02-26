@@ -6,8 +6,8 @@ on:
       - master
   pull_request:
   schedule:
-  # 04:00 on the 1st and 15th. Using this to keep the sonar token alive.
-  - cron: "0 4 1,15 * *" 
+  # 04:00 on the 15th. Using this to keep the sonar token alive.
+  - cron: "0 4 15 * *" 
 
 permissions:
   contents: read
