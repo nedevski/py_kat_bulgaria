@@ -2,8 +2,10 @@
 
 from json import JSONDecodeError
 import re
-import httpx
-from httpx import AsyncClient
+import aiohttp
+import socket
+import asyncio
+from aiohttp import ClientSession
 
 from .errors import KatError, KatErrorType, KatErrorSubtype
 from .data_models import KatObligationApiResponse, KatObligation, PersonalIdentificationType
@@ -63,7 +65,7 @@ class KatApiClient:
         url: str,
         identifier_type: PersonalIdentificationType,
         identifier: str,
-        external_httpx_client: AsyncClient | None = None
+        external_aiohttp_client: ClientSession | None = None
     ) -> list[KatObligation]:
         """
         Gets a list of obligations/fines from URL
@@ -75,35 +77,50 @@ class KatApiClient:
         data = {}
 
         try:
-            if external_httpx_client:
-                resp = await external_httpx_client.get(url, timeout=_REQUEST_TIMEOUT)
-                data = resp.json()
+            if external_aiohttp_client:
+                resp = await external_aiohttp_client.get(url, timeout=aiohttp.ClientTimeout(total=_REQUEST_TIMEOUT))
                 resp.raise_for_status()
+                if (resp.headers.get("content-type") == "text/html" and "Достигнат е максимално допустимият брой заявки към системата" in await resp.text()):
+                    raise KatError(
+                        KatErrorType.API_ERROR, KatErrorSubtype.API_TOO_MANY_REQUESTS,
+                        ERR_API_TOO_MANY_REQUESTS.format(
+                            identifier_type=identifier_type,
+                            identifier=identifier)
+                    )
+                try:
+                    data = await resp.json()
+                except aiohttp.ClientResponseError as e:
+                    if "unexpected mimetype" in str(e):
+                        raise JSONDecodeError("Invalid JSON", str(e), 0) from e
+                    else:
+                        raise
             else:
-                async with httpx.AsyncClient() as client:
-                    resp = await client.get(url, timeout=_REQUEST_TIMEOUT)
-
+                connector = aiohttp.TCPConnector(family=socket.AF_INET)
+                async with aiohttp.ClientSession(connector=connector) as session:
+                    resp = await session.get(url, timeout=aiohttp.ClientTimeout(total=_REQUEST_TIMEOUT))
                     resp.raise_for_status()
-
-                    if (resp.headers.get("content-type") == "text/html" and "Достигнат е максимално допустимият брой заявки към системата" in resp.text):
+                    if (resp.headers.get("content-type") == "text/html" and "Достигнат е максимално допустимият брой заявки към системата" in await resp.text()):
                         raise KatError(
                             KatErrorType.API_ERROR, KatErrorSubtype.API_TOO_MANY_REQUESTS,
                             ERR_API_TOO_MANY_REQUESTS.format(
                                 identifier_type=identifier_type,
                                 identifier=identifier)
                         )
+                    data = await resp.json()
 
-                    data = resp.json()
-
-        except httpx.TimeoutException as ex_timeout:
+        except asyncio.TimeoutError as ex_timeout:
             raise KatError(KatErrorType.API_ERROR, KatErrorSubtype.API_TIMEOUT, ERR_API_TIMEOUT.format(
                 identifier_type=identifier_type,
                 identifier=identifier)
             ) from ex_timeout
 
-        except httpx.HTTPError as ex_apierror:
-            raise KatError(KatErrorType.API_ERROR, KatErrorSubtype.API_UNKNOWN_ERROR, ERR_API_UNKNOWN.format(
-                error=str(ex_apierror))) from ex_apierror
+        except aiohttp.ClientResponseError as ex_apierror:
+            if "unexpected mimetype" in str(ex_apierror):
+                raise KatError(KatErrorType.API_ERROR, KatErrorSubtype.API_UNKNOWN_ERROR, ERR_API_MALFORMED_RESP.format(
+                    data=str(ex_apierror))) from ex_apierror
+            else:
+                raise KatError(KatErrorType.API_ERROR, KatErrorSubtype.API_UNKNOWN_ERROR, ERR_API_UNKNOWN.format(
+                    error=str(ex_apierror))) from ex_apierror
 
         except JSONDecodeError as ex_decode_err:
             raise KatError(KatErrorType.API_ERROR, KatErrorSubtype.API_UNKNOWN_ERROR, ERR_API_MALFORMED_RESP.format(
@@ -191,7 +208,7 @@ class KatApiClient:
         egn: str,
         identifier_type: str,
         identifier: str,
-        external_httpx_client: AsyncClient | None = None
+        external_aiohttp_client: ClientSession | None = None
     ) -> list[KatObligation]:
         """
         Gets a list of obligations/fines for an individual
@@ -199,7 +216,7 @@ class KatApiClient:
         :param egn: EGN (National Identification Number)
         :param identifier_type: PersonalIdentificationType.NATIONAL_ID, PersonalIdentificationType.DRIVING_LICENSE or PersonalIdentificationType.CAR_PLATE_NUM
         :param identifier: Number of identification card (National ID or Driving License) or Car Plate Number
-        :param external_httpx_client: Externally created httpx client (optional)
+        :param external_aiohttp_client: Externally created aiohttp client (optional)
         """
 
         self.__validate_credentials_individual(
@@ -219,10 +236,10 @@ class KatApiClient:
             url = _URL_PERSON_CAR_PLATE.format(
                 egn=egn, car_plate_num=identifier)
 
-        return await self.__get_obligations_from_url(url, identifier_type, identifier, external_httpx_client)
+        return await self.__get_obligations_from_url(url, identifier_type, identifier, external_aiohttp_client)
 
     async def get_obligations_business(
-        self, egn: str, govt_id: str, bulstat: str, external_httpx_client: AsyncClient | None = None
+        self, egn: str, govt_id: str, bulstat: str, external_aiohttp_client: ClientSession | None = None
     ) -> list[KatObligation]:
         """
         Gets a list of obligations/fines for a business entity
@@ -230,7 +247,7 @@ class KatApiClient:
         :param egn: EGN (National Identification Number)
         :param govt_id: National ID Number
         :param bulstat: Business BULSTAT
-        :param external_httpx_client: Externally created httpx client (optional)
+        :param external_aiohttp_client: Externally created aiohttp client (optional)
         """
 
         self.__validate_credentials_business(
@@ -239,4 +256,4 @@ class KatApiClient:
         url = _URL_BUSINESS.format(
             egn=egn, identifier=govt_id, bulstat=bulstat)
 
-        return await self.__get_obligations_from_url(url, PersonalIdentificationType.NATIONAL_ID, govt_id, external_httpx_client)
+        return await self.__get_obligations_from_url(url, PersonalIdentificationType.NATIONAL_ID, govt_id, external_aiohttp_client)

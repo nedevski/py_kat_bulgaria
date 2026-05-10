@@ -1,4 +1,5 @@
 pytest
-pytest-httpx
+pytest-aiohttp
+aioresponses
 pytest-asyncio
 pytest-cov
